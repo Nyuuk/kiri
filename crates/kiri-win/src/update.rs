@@ -27,6 +27,8 @@
 //! identity, since the MSI is not signed. The feed is fetched over HTTPS and
 //! the file must match its SHA-256 from there.
 
+#![allow(dead_code, unused_imports)]
+
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -134,14 +136,14 @@ fn first_line(bytes: &[u8], fallback: &str) -> String {
     String::from_utf8_lossy(bytes).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(fallback).to_owned()
 }
 
+pub const DISABLED_MSG: &str = "Auto-update is disabled in this fork (Nyuuk/kiri).";
+
+fn disabled_err() -> io::Error {
+    io::Error::other(DISABLED_MSG)
+}
+
 pub fn latest() -> io::Result<Release> {
-    let url = std::env::var("KIRI_UPDATE_URL").unwrap_or_else(|_| FEED.to_owned());
-    allowed_url(&url)?;
-    let out = curl().args(["-fsSL", "--max-time", "20", "--max-filesize", "65536", "--"]).arg(&url).output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(first_line(&out.stderr, "could not fetch the update feed")));
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{url}: {e}")))
+    Err(disabled_err())
 }
 
 /// The size the server says the file is, if it says.
@@ -158,69 +160,12 @@ fn content_length(url: &str) -> Option<u64> {
 /// Downloads `release`, checks it and stages it for `install_staged`.
 /// `progress` gets the bytes so far and the total when known; setting
 /// `cancel` stops the download.
-pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
-    if !newer(&release.version, CURRENT) {
-        return Err(io::Error::other(format!("Kiri {} is not newer than this {CURRENT}", release.version)));
-    }
-    allowed_url(&release.url)?;
-    let dir = stage_dir();
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let result = fetch_and_check(release, &dir, progress, cancel);
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    result
+pub fn download(_release: &Release, _progress: &mut dyn FnMut(u64, Option<u64>), _cancel: &AtomicBool) -> io::Result<()> {
+    Err(disabled_err())
 }
 
-fn fetch_and_check(release: &Release, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
-    let part = dir.join("Kiri.msi.part");
-    let total = if release.size > 0 { Some(release.size) } else { content_length(&release.url) };
-    let mut child = curl()
-        .args(["-fsSL", "--retry", "3", "--max-time", "3600", "--max-filesize", &MAX_DOWNLOAD.to_string(), "-o"])
-        .arg(&part)
-        .arg("--")
-        .arg(&release.url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stderr = child.stderr.take();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        let got = std::fs::metadata(&part).map_or(0, |m| m.len());
-        progress(got, total);
-        if let Some(status) = child.try_wait()? {
-            if !status.success() {
-                let mut err = Vec::new();
-                if let Some(mut e) = stderr.take() {
-                    let _ = e.read_to_end(&mut err);
-                }
-                return Err(io::Error::other(first_line(&err, "downloading the update failed: check the internet connection")));
-            }
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    let got = std::fs::metadata(&part)?.len();
-    if got > MAX_DOWNLOAD {
-        return Err(io::Error::other("the update is larger than any Kiri release"));
-    }
-    progress(got, Some(total.unwrap_or(got)));
-    let sum = crate::setup::sha256(&part)?;
-    if !sum.eq_ignore_ascii_case(release.sha256.trim()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("download does not match its SHA-256 (got {sum})")));
-    }
-    check(&part, &release.version)?;
-    let msi = dir.join(format!("Kiri-{}.msi", release.version.trim_start_matches('v')));
-    std::fs::rename(&part, &msi)?;
-    std::fs::write(dir.join("version"), release.version.trim_start_matches('v'))?;
-    // A fresh stage: an earlier helper's failure no longer counts against it.
-    let _ = std::fs::remove_file(dir.join("attempted"));
-    Ok(())
+fn fetch_and_check(_release: &Release, _dir: &Path, _progress: &mut dyn FnMut(u64, Option<u64>), _cancel: &AtomicBool) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 fn staged_msi(version: &str) -> PathBuf {
@@ -489,96 +434,15 @@ fn update_state(state: &str, latest: Option<&str>, error: Option<String>) {
 /// version again. With "Check for updates automatically" off, only a manual
 /// check asks the feed.
 pub fn check_now(manual: bool) {
-    std::thread::spawn(move || {
-        // An update went in and the engine in WSL still runs the old build:
-        // it is moved over (once, catch_up_engine), rather than asking. The
-        // card shows only if that fails, and on a manual check.
-        // What it tells the page before the window has opened (Kiri started
-        // in the background) waits in app.rs's queue, and shows when it opens.
-        if !manual {
-            catch_up_engine();
-        } else if let Some(v) = engine_version()
-            && newer(CURRENT, &v)
-        {
-            emit(json!({"type": "enginestale", "version": v}).to_string());
-        }
-        feed_check(manual);
-    });
-    // And every 6 hours while Kiri runs (recheck.rs), as on the Mac.
-    recheck::start(|| feed_check(false));
-}
-
-/// Whether the feed has a newer release, and one already staged; the
-/// window's check and the 6-hourly one.
-fn feed_check(manual: bool) {
-    {
-        // A test build (0.1.8-dev.42, scripts/ci/test-version.sh) isn't
-        // updated from the feed: it would "update" back to its release.
-        if CURRENT.contains("-dev") {
-            if manual {
-                emit(notice("ok", &trf("Kiri {version} is a test build: it doesn't update itself", &[("version", &CURRENT)])));
-            }
-            update_state("test", None, None);
-            return;
-        }
-        if let Some(v) = staged() {
-            emit(json!({"type": "updateready", "version": v}).to_string());
-            return;
-        }
-        if !manual && crate::engine::prefs()["updateAuto"] == false {
-            return;
-        }
-        recheck::checked();
-        match latest() {
-            Ok(r) if newer(&r.version, CURRENT) => {
-                update_state("available", Some(&r.version), None);
-                emit(json!({"type": "update", "release": r, "current": CURRENT, "manual": manual}).to_string());
-            }
-            Ok(_) => {
-                update_state("uptodate", None, None);
-                if manual {
-                    emit(notice("ok", &trf("Kiri {version} is the newest version", &[("version", &CURRENT)])));
-                }
-            }
-            Err(e) => {
-                update_state("error", None, Some(e.to_string()));
-                if manual {
-                    emit(notice("error", &trf("Couldn't check for updates: {error}", &[("error", &e)])));
-                }
-            }
-        }
+    update_state("error", None, Some(DISABLED_MSG.to_owned()));
+    if manual {
+        emit(notice("error", DISABLED_MSG));
     }
 }
 
-/// Download on the card: fetches, checks and stages the release in the
-/// background, reporting progress a few times a second.
+/// Download on the card: disabled in this fork.
 pub fn download_now() {
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    CANCEL.store(false, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("kiri-update".into()).spawn(|| {
-        let result = latest().and_then(|r| {
-            let mut last = Instant::now() - Duration::from_secs(1);
-            download(
-                &r,
-                &mut |got, total| {
-                    if last.elapsed() >= Duration::from_millis(250) {
-                        last = Instant::now();
-                        emit(json!({"type": "updateprogress", "got": got, "total": total}).to_string());
-                    }
-                },
-                &CANCEL,
-            )
-            .map(|()| r.version)
-        });
-        RUNNING.store(false, Ordering::SeqCst);
-        emit(match result {
-            Ok(v) => json!({"type": "updateready", "version": v}).to_string(),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => r#"{"type":"updatecancelled"}"#.to_owned(),
-            Err(e) => json!({"type": "updateerror", "error": e.to_string()}).to_string(),
-        });
-    });
+    emit(json!({"type": "updateerror", "error": DISABLED_MSG}).to_string());
 }
 
 pub fn cancel_download() {
@@ -818,5 +682,10 @@ mod tests {
         assert!(!super::platform_matches("x64;1033", "arm64"));
         assert!(!super::platform_matches("Arm64;1033", "x64"));
         assert!(!super::platform_matches("Intel;1033", "x64"));
+    }
+
+    #[test]
+    fn auto_update_is_disabled() {
+        assert_eq!(super::latest().unwrap_err().to_string(), super::DISABLED_MSG);
     }
 }

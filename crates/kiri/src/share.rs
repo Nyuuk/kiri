@@ -23,6 +23,8 @@
 //! reads the raw socket without the lock and only takes it to decrypt.
 //! Per-stream window credit bounds what any stream can buffer.
 
+#![allow(dead_code, unused_imports)]
+
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::io::{self, IsTerminal, Read, Write};
@@ -44,6 +46,11 @@ use serde_json::{Value, json};
 use crate::client;
 
 const DEFAULT_SERVER: &str = "edge.runkiri.com:443";
+pub const DISABLED_MSG: &str = "Kiri Share and outbound Kiri Cloud connections are disabled in this fork (Nyuuk/kiri).";
+
+fn disabled_err() -> io::Error {
+    io::Error::other(DISABLED_MSG)
+}
 /// The edge pings every 30 s; three missed pings means the link is dead.
 const IDLE: Duration = Duration::from_secs(90);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -465,54 +472,13 @@ fn tls_config(alpn: &[u8]) -> io::Result<Arc<rustls::ClientConfig>> {
     Ok(Arc::new(c))
 }
 
-fn dial(srv: &Server, alpn: &[u8]) -> io::Result<(TcpStream, rustls::ClientConnection)> {
-    let mut last = io::Error::other(format!("{} has no address", srv.dial));
-    let mut sock = None;
-    for addr in srv.dial.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(s) => {
-                sock = Some(s);
-                break;
-            }
-            Err(e) => last = e,
-        }
-    }
-    let mut sock = sock.ok_or(last)?;
-    sock.set_nodelay(true)?;
-    sock.set_read_timeout(Some(CONNECT_TIMEOUT))?;
-    let name = ServerName::try_from(srv.host.clone()).map_err(|e| io::Error::other(format!("{}: {e}", srv.host)))?;
-    let mut conn = rustls::ClientConnection::new(tls_config(alpn)?, name).map_err(io::Error::other)?;
-    // Frames are flushed to the socket as soon as they're written.
-    conn.set_buffer_limit(None);
-    while conn.is_handshaking() {
-        conn.complete_io(&mut sock)?;
-    }
-    Ok((sock, conn))
+fn dial(_srv: &Server, _alpn: &[u8]) -> io::Result<(TcpStream, rustls::ClientConnection)> {
+    Err(disabled_err())
 }
 
 /// One HTTPS request to the edge's API. Returns the status and JSON body.
-fn api(srv: &Server, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> io::Result<(u16, Value)> {
-    let (sock, conn) = dial(srv, b"http/1.1")?;
-    sock.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut s = rustls::StreamOwned::new(conn, sock);
-    let payload = body.map(Value::to_string).unwrap_or_default();
-    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    write!(
-        s,
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: kiri/{}\r\nAccept: application/json\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-        srv.host,
-        env!("CARGO_PKG_VERSION"),
-        payload.len()
-    )?;
-    s.flush()?;
-    let mut raw = Vec::new();
-    match s.read_to_end(&mut raw) {
-        Ok(_) => {}
-        // Servers often close without TLS close_notify after `Connection: close`.
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-        Err(e) => return Err(e),
-    }
-    parse_http_response(&raw)
+fn api(_srv: &Server, _method: &str, _path: &str, _body: Option<&Value>, _token: Option<&str>) -> io::Result<(u16, Value)> {
+    Err(disabled_err())
 }
 
 fn parse_http_response(raw: &[u8]) -> io::Result<(u16, Value)> {
@@ -552,18 +518,15 @@ fn api_error(v: &Value, status: u16) -> io::Error {
 /// person sent can be answered; crashes always go without it, so they never
 /// name the person's GitHub account. See `crate::diag::report` (and
 /// crates/kiri-win/src/diag.rs on Windows).
-pub fn post_report(body: &Value, signed: bool) -> io::Result<(u16, Value)> {
-    let cfg = read_config();
-    api(&server(&cfg), "POST", "/v1/reports", Some(body), cfg.token.as_deref().filter(|_| signed))
+pub fn post_report(_body: &Value, _signed: bool) -> io::Result<(u16, Value)> {
+    Err(disabled_err())
 }
 
 // ---------------------------------------------------------------- account
 
 /// Signs in without GitHub. Only edges started with `--dev` allow it.
-pub fn login_dev(login: &str) -> io::Result<String> {
-    let mut cfg = load()?;
-    let (status, v) = api(&server(&cfg), "POST", "/v1/login/dev", Some(&json!({ "login": login, "device": cfg.device })), None)?;
-    finish_login(&mut cfg, status, &v)
+pub fn login_dev(_login: &str) -> io::Result<String> {
+    Err(disabled_err())
 }
 
 fn finish_login(cfg: &mut Config, status: u16, v: &Value) -> io::Result<String> {
@@ -587,18 +550,7 @@ pub struct DeviceCode {
 }
 
 pub fn login_start() -> io::Result<DeviceCode> {
-    let cfg = load()?;
-    let (status, v) = api(&server(&cfg), "POST", "/v1/login/start", Some(&json!({})), None)?;
-    let (Some(device_code), Some(user_code), Some(uri)) = (v["device_code"].as_str(), v["user_code"].as_str(), v["verification_uri"].as_str()) else {
-        return Err(api_error(&v, status));
-    };
-    Ok(DeviceCode {
-        device_code: device_code.to_owned(),
-        user_code: user_code.to_owned(),
-        verification_uri: uri.to_owned(),
-        interval: Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, MAX_DEVICE_CODE_SECS)),
-        expires: device_code_deadline(Instant::now(), v["expires_in"].as_u64().unwrap_or(900)),
-    })
+    Err(disabled_err())
 }
 
 /// The longest a sign-in code is waited on, and the longest wait between
@@ -620,17 +572,8 @@ pub enum LoginPoll {
 }
 
 /// GitHub device flow, step two. Call every `interval` until `Done`.
-pub fn login_poll(code: &DeviceCode) -> io::Result<LoginPoll> {
-    if Instant::now() > code.expires {
-        return Err(io::Error::other("the sign-in code expired; run `kiri share login` again"));
-    }
-    let mut cfg = load()?;
-    let (status, v) = api(&server(&cfg), "POST", "/v1/login/poll", Some(&json!({ "device_code": code.device_code, "device": cfg.device })), None)?;
-    if status == 202 {
-        let extra = if v["slow_down"].as_bool() == Some(true) { Duration::from_secs(5) } else { Duration::ZERO };
-        return Ok(LoginPoll::Pending(code.interval + extra));
-    }
-    finish_login(&mut cfg, status, &v).map(LoginPoll::Done)
+pub fn login_poll(_code: &DeviceCode) -> io::Result<LoginPoll> {
+    Err(disabled_err())
 }
 
 pub fn logout() -> io::Result<()> {
@@ -642,16 +585,7 @@ pub fn logout() -> io::Result<()> {
 
 /// The account and its limits, as the edge reports them.
 pub fn whoami() -> io::Result<Value> {
-    let cfg = load()?;
-    let token = cfg.token.as_deref().ok_or_else(|| io::Error::other("not signed in; run `kiri share login`"))?;
-    let (status, v) = api(&server(&cfg), "GET", "/v1/whoami", None, Some(token))?;
-    if status == 401 {
-        return Err(io::Error::other("your sign-in is no longer valid; run `kiri share login`"));
-    }
-    if status != 200 {
-        return Err(api_error(&v, status));
-    }
-    Ok(v)
+    Err(disabled_err())
 }
 
 // ---------------------------------------------------------------- reserved names
@@ -705,42 +639,18 @@ fn reserved_name(v: &Value) -> ReservedName {
 }
 
 pub fn names() -> io::Result<Names> {
-    let (status, v) = signed_in("GET", "/v1/names", None)?;
-    if status != 200 {
-        return Err(api_error(&v, status));
-    }
-    let refused = v["refused"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|r| RefusedName { name: r["name"].as_str().unwrap_or_default().to_owned(), reason: r["reason"].as_str().unwrap_or_default().to_owned() })
-        .collect();
-    Ok(Names { items: v["items"].as_array().into_iter().flatten().map(reserved_name).collect(), limit: v["limit"].as_u64(), refused })
+    Err(disabled_err())
 }
 
 /// Asks to reserve `name` for this account. Kiri Cloud reviews each name
 /// (202, `pending`); once approved `--name NAME` gets exactly
 /// `NAME.<tunnel domain>`, and nobody else can use it.
-pub fn reserve(name: &str) -> io::Result<ReservedName> {
-    let (status, v) = signed_in("POST", "/v1/names", Some(&json!({ "name": name })))?;
-    match status {
-        200..=202 => Ok(reserved_name(&v)),
-        403 if v["error"].as_str().is_some_and(|e| e.contains("isn't open")) => Err(api_error(&v, status)),
-        403 => Err(io::Error::other(format!(
-            "{}. Release one with `kiri share release NAME`, or see your names with `kiri share names`.",
-            v["error"].as_str().unwrap_or("your plan's reserved names are all in use").trim_end_matches('.')
-        ))),
-        _ => Err(api_error(&v, status)),
-    }
+pub fn reserve(_name: &str) -> io::Result<ReservedName> {
+    Err(disabled_err())
 }
 
-pub fn release(name: &str) -> io::Result<()> {
-    let (status, v) = signed_in("DELETE", &format!("/v1/names/{}", name.to_ascii_lowercase()), None)?;
-    match status {
-        200 | 204 => Ok(()),
-        404 => Err(io::Error::other(format!("`{name}` isn't one of your reserved names"))),
-        _ => Err(api_error(&v, status)),
-    }
+pub fn release(_name: &str) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 // ---------------------------------------------------------------- the account's tunnels
@@ -790,23 +700,13 @@ fn live_tunnel(v: &Value) -> LiveTunnel {
 
 /// Every live tunnel on the account, whichever computer opened it.
 pub fn tunnels() -> io::Result<LiveTunnels> {
-    let (status, v) = signed_in("GET", "/v1/tunnels/live", None)?;
-    match status {
-        200 => Ok(LiveTunnels { items: v["items"].as_array().into_iter().flatten().map(live_tunnel).collect(), limit: v["limit"].as_u64() }),
-        404 => Err(io::Error::new(io::ErrorKind::Unsupported, "this Kiri Cloud can't list tunnels")),
-        _ => Err(api_error(&v, status)),
-    }
+    Err(disabled_err())
 }
 
 /// Closes one of the account's tunnels, wherever it runs. The edge tells
 /// the computer running it that it was stopped from this one.
-pub fn close_tunnel(name: &str) -> io::Result<()> {
-    let (status, v) = signed_in("DELETE", &format!("/v1/tunnels/{name}"), Some(&json!({ "host": host_name() })))?;
-    match status {
-        200 | 204 => Ok(()),
-        404 => Err(io::Error::other(format!("{name} isn't live any more"))),
-        _ => Err(api_error(&v, status)),
-    }
+pub fn close_tunnel(_name: &str) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 /// What `kiri PORT --name NAME` did about reserving NAME first.
@@ -829,26 +729,8 @@ enum AutoReserve {
 /// Reserves NAME when it's free and a slot is left, so `--name` gives the
 /// exact address. Never stops the tunnel: any failure just leaves the edge to
 /// pick the address as before.
-fn auto_reserve(name: &str) -> io::Result<AutoReserve> {
-    let name = name.to_ascii_lowercase();
-    let mine = names()?;
-    if let Some(n) = mine.items.iter().find(|n| n.name == name) {
-        return Ok(if n.pending { AutoReserve::Waiting } else { AutoReserve::Mine });
-    }
-    if let Some(limit) = mine.limit
-        && mine.items.len() as u64 >= limit
-    {
-        return Ok(AutoReserve::Full(limit));
-    }
-    let (status, v) = signed_in("GET", &format!("/v1/names/check?name={name}"), None)?;
-    if status != 200 || v["available"].as_bool() != Some(true) {
-        return Ok(AutoReserve::Unavailable);
-    }
-    Ok(match reserve(&name) {
-        Ok(r) if r.pending => AutoReserve::Requested(r.url),
-        Ok(r) => AutoReserve::Reserved(r.url),
-        Err(_) => AutoReserve::Unavailable,
-    })
+fn auto_reserve(_name: &str) -> io::Result<AutoReserve> {
+    Err(disabled_err())
 }
 
 // ---------------------------------------------------------------- targets
@@ -1134,21 +1016,8 @@ type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// Opens a tunnel. Fails at once only if not signed in; everything after
 /// that, including the first connection, is reported through `on_event`.
-pub fn start(opts: Options, on_event: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Handle> {
-    let cfg = load()?;
-    let token = cfg.token.clone().ok_or_else(|| io::Error::other("not signed in; run `kiri share login`"))?;
-    let srv = server(&cfg);
-    let stop = Arc::new(Stopper::default());
-    let on_event: OnEvent = Arc::new(move |e: Event| {
-        log_event(&e);
-        on_event(e)
-    });
-    let s = stop.clone();
-    let version = env!("CARGO_PKG_VERSION");
-    let client = if opts.app { format!("{} {version}", crate::flavor::APP) } else { format!("kiri {version}") };
-    let who = Who { machine: machine_id(&cfg.device), host: host_name(), device: cfg.device, client };
-    let thread = std::thread::Builder::new().name("share".into()).spawn(move || run_tunnel(srv, token, who, opts, s, on_event))?;
-    Ok(Handle { stop, thread: Some(thread) })
+pub fn start(_opts: Options, _on_event: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Handle> {
+    Err(disabled_err())
 }
 
 /// A tunnel's turns in Kiri's log: up, down, back, ended. Not its
@@ -1425,73 +1294,7 @@ impl Session {
 
     /// One extra connection: join, then answer pings until it or the
     /// session ends. One the edge refuses is simply not used.
-    fn run_lane(self: Arc<Self>, key: &str) {
-        let Ok((sock, conn)) = dial(&self.srv, proto::ALPN) else { return };
-        let (Ok(mut reader), Ok(keep)) = (sock.try_clone(), sock.try_clone()) else { return };
-        if self.lanes.over.load(Ordering::Acquire) {
-            return;
-        }
-        self.lanes.socks.lock().unwrap_or_else(PoisonError::into_inner).push(keep);
-        let _ = reader.set_read_timeout(Some(IDLE));
-        let conn = Arc::new((Mutex::new(conn), sock));
-        let mut join = Vec::new();
-        Msg::Join { key }.encode(&mut join);
-        if write_all_tls(&conn.0, &conn.1, &join).is_err() {
-            return;
-        }
-        let mut joined = false;
-        let mut raw = vec![0u8; 16 * 1024];
-        let mut plain: Vec<u8> = Vec::new();
-        loop {
-            let n = match reader.read(&mut raw) {
-                Ok(n) if n > 0 => n,
-                _ => break,
-            };
-            {
-                let mut c = conn.0.lock().unwrap_or_else(PoisonError::into_inner);
-                let mut input = &raw[..n];
-                while !input.is_empty() {
-                    if c.read_tls(&mut input).is_err() || c.process_new_packets().is_err() {
-                        drop(c);
-                        return self.lane_gone(joined);
-                    }
-                    if let Err(e) = c.reader().read_to_end(&mut plain)
-                        && e.kind() != io::ErrorKind::WouldBlock
-                    {
-                        drop(c);
-                        return self.lane_gone(joined);
-                    }
-                }
-            }
-            let mut pos = 0;
-            while plain.len() - pos >= 4 {
-                let Ok(len) = proto::frame_len(plain[pos..pos + 4].try_into().unwrap()) else { return self.lane_gone(joined) };
-                if plain.len() - pos < len {
-                    break;
-                }
-                match proto::decode(&plain[pos..pos + len]) {
-                    Ok(Msg::Joined) if !joined => {
-                        joined = true;
-                        let c = conn.clone();
-                        self.add_lane(move |b| write_all_tls(&c.0, &c.1, b));
-                    }
-                    Ok(Msg::Ping(v)) => {
-                        let mut pong = Vec::new();
-                        Msg::Pong(v).encode(&mut pong);
-                        if write_all_tls(&conn.0, &conn.1, &pong).is_err() {
-                            return self.lane_gone(joined);
-                        }
-                    }
-                    // Refused: not this time. Goodbye: the session hears it too.
-                    Ok(Msg::Refused(_) | Msg::Goodbye { .. }) => return,
-                    _ => {}
-                }
-                pos += len;
-            }
-            plain.drain(..pos);
-        }
-        self.lane_gone(joined);
-    }
+    fn run_lane(self: Arc<Self>, _key: &str) {}
 
     fn lane_gone(&self, joined: bool) {
         if joined {
@@ -1783,48 +1586,8 @@ fn issued_name(url: &str) -> String {
 
 /// One connection to the edge, until it ends. Returns how it ended and,
 /// if the edge welcomed the tunnel, the name it issued.
-fn session(srv: &Server, token: &str, who: &Who, name: &str, target: &Target, stop: &Stopper, on_event: &OnEvent) -> io::Result<(End, Option<String>)> {
-    let (sock, conn) = dial(srv, proto::ALPN)?;
-    if conn.alpn_protocol() != Some(proto::ALPN) {
-        return Ok((End::Final(format!("{} isn't a Kiri Share server", srv.host)), None));
-    }
-    let mut reader = sock.try_clone()?;
-    reader.set_read_timeout(Some(IDLE))?;
-    *stop.sock.lock().unwrap_or_else(PoisonError::into_inner) = Some(sock.try_clone()?);
-    if stop.is_stopped() {
-        let _ = sock.shutdown(Shutdown::Both);
-    }
-    let sess = Arc::new(Session {
-        tls: Mutex::new(conn),
-        sock,
-        streams: Mutex::new(HashMap::new()),
-        target: target.clone(),
-        on_event: on_event.clone(),
-        offline_notice: Mutex::new(None),
-        token: token.to_owned(),
-        device: who.device.clone(),
-        srv: srv.clone(),
-        lanes: Lanes::default(),
-    });
-    let features = proto::FEATURE_LANES | proto::FEATURE_WINDOW | if build_key().is_some() { proto::FEATURE_ATTEST } else { 0 };
-    sess.send(Msg::Hello(proto::Hello {
-        protocol: proto::PROTOCOL,
-        token,
-        device: &who.device,
-        name,
-        target: &target.display,
-        client: &who.client,
-        features,
-        machine: &who.machine,
-        host: &who.host,
-    }))?;
-
-    let mut welcomed = None;
-    let end = read_loop(&sess, &mut reader, &mut welcomed);
-    sess.end_all();
-    let _ = sess.sock.shutdown(Shutdown::Both);
-    *stop.sock.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    Ok((end, welcomed))
+fn session(_srv: &Server, _token: &str, _who: &Who, _name: &str, _target: &Target, _stop: &Stopper, _on_event: &OnEvent) -> io::Result<(End, Option<String>)> {
+    Err(disabled_err())
 }
 
 fn read_loop(sess: &Arc<Session>, reader: &mut TcpStream, welcomed: &mut Option<String>) -> End {
@@ -2042,158 +1805,12 @@ fn printer(target: String) -> impl Fn(Event) + Send + Sync + 'static {
     }
 }
 
-pub fn run(args: &[String]) -> io::Result<()> {
-    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
-        || matches!(args.first().map(String::as_str), Some("help"))
-    {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    match args.first().map(String::as_str) {
-        None => Err(io::Error::other(USAGE)),
-        Some("login") => login_cli(&args[1..]),
-        Some("logout") => {
-            logout()?;
-            println!("Signed out of Kiri Share.");
-            Ok(())
-        }
-        Some("status") => status_cli(args.iter().any(|a| a == "--json")),
-        Some("names") => names_cli(),
-        Some("reserve") => {
-            let p = Paint::new();
-            let name = args.get(1).ok_or_else(|| io::Error::other("usage: kiri share reserve NAME"))?;
-            let r = reserve(name)?;
-            if r.pending {
-                println!("  {}  Asked for {}", p.accent("◌"), p.bold(&r.url));
-                println!("     {}", p.dim("We check each name before it's yours, usually within a day, and email you when it's decided."));
-                println!("     {}", p.dim("Nobody else can ask for it meanwhile. See where it stands with `kiri share names`."));
-            } else {
-                println!("  {}  {} is yours: {}", p.accent("●"), p.bold(&r.name), p.accent(&p.bold(&r.url)));
-                println!("     {}", p.dim(&format!("Share on it with `kiri PORT --name {}`.", r.name)));
-            }
-            Ok(())
-        }
-        Some("release") => {
-            let name = args.get(1).ok_or_else(|| io::Error::other("usage: kiri share release NAME"))?;
-            release(name)?;
-            println!("Released `{name}`. Anyone can ask for it now.");
-            Ok(())
-        }
-        Some(target) => {
-            let flag_name = match args.iter().position(|a| a == "--name") {
-                Some(i) => Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone()),
-                None => None,
-            };
-            // `kiri 3000 myapp` is `kiri 3000 --name myapp`.
-            let mut rest = args[1..].iter().filter(|a| !a.starts_with("--") && Some(*a) != flag_name.as_ref());
-            let name = match (flag_name.as_ref(), rest.next()) {
-                (None, Some(n)) => Some(n.clone()),
-                (Some(n), None) => Some(n.clone()),
-                (None, None) => None,
-                (Some(_), Some(extra)) => return Err(io::Error::other(format!("unexpected argument `{extra}`\n{USAGE}"))),
-            };
-            if let Some(extra) = rest.next() {
-                return Err(io::Error::other(format!("unexpected argument `{extra}`\n{USAGE}")));
-            }
-            // --json: one JSON object per line on stdout, for programs that run a share.
-            let json = args.iter().any(|a| a == "--json");
-            let target = match resolve(target) {
-                Ok(t) => t,
-                Err(e) if json => {
-                    println!("{}", serde_json::json!({ "event": "ended", "reason": e.to_string(), "error": true }));
-                    return Err(e);
-                }
-                Err(e) => return Err(e),
-            };
-            if let Some(n) = name.as_ref().filter(|_| !args.iter().any(|a| a == "--no-reserve")) {
-                let p = Paint::new();
-                match auto_reserve(n) {
-                    Ok(AutoReserve::Reserved(_) | AutoReserve::Requested(_) | AutoReserve::Waiting | AutoReserve::Full(_)) if json => {}
-                    Ok(AutoReserve::Reserved(url)) => {
-                        println!();
-                        println!("  {}  Reserved {} for you. It's yours across restarts.", p.accent("●"), p.bold(&url));
-                    }
-                    Ok(AutoReserve::Requested(url)) => {
-                        println!();
-                        println!("  {}  Asked for {}; until it's approved (usually within a day)", p.accent("◌"), p.bold(&url));
-                        println!("     {}", p.dim("this share gets a random address. We'll email you when it's decided."));
-                    }
-                    Ok(AutoReserve::Waiting) => {
-                        println!();
-                        println!("  {}  {}", p.accent("◌"), p.dim(&format!("{n} is waiting for review, so this share gets a random address for now.")));
-                    }
-                    Ok(AutoReserve::Full(limit)) => {
-                        println!();
-                        println!(
-                            "  {}  {}",
-                            p.dim("·"),
-                            p.dim(&format!("Your plan's {limit} reserved name{} in use, so this address gets a random ending. See `kiri share names`.", if limit == 1 { " is" } else { "s are" }))
-                        );
-                    }
-                    Ok(AutoReserve::Mine | AutoReserve::Unavailable) | Err(_) => {}
-                }
-            }
-            let failed = Arc::new(Mutex::new(None::<String>));
-            let print: Box<dyn Fn(Event) + Send + Sync> = if json { Box::new(|e| println!("{}", event_json(&e))) } else { Box::new(printer(target.display.clone())) };
-            let f = failed.clone();
-            let traffic = TrafficFile::start();
-            let handle = start(Options { target, name, app: false }, move |e| {
-                if let Event::Ended { reason, error: true } = &e {
-                    *f.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason.clone());
-                }
-                if let Some(t) = &traffic {
-                    t.on(&e);
-                }
-                print(e);
-            });
-            let handle = match handle {
-                Ok(h) => h,
-                Err(e) if json => {
-                    println!("{}", serde_json::json!({ "event": "ended", "reason": e.to_string(), "error": true }));
-                    return Err(e);
-                }
-                Err(e) => return Err(e),
-            };
-            handle.wait();
-            match failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                Some(_) => Err(io::Error::other("the tunnel closed")),
-                None => Ok(()),
-            }
-        }
-    }
+pub fn run(_args: &[String]) -> io::Result<()> {
+    Err(disabled_err())
 }
 
-fn login_cli(args: &[String]) -> io::Result<()> {
-    let p = Paint::new();
-    if let Some(i) = args.iter().position(|a| a == "--dev") {
-        let login = args.get(i + 1).map_or("dev", String::as_str);
-        let who = login_dev(login)?;
-        println!("Signed in to Kiri Share as {} (development edge).", p.bold(&who));
-        return Ok(());
-    }
-    let code = login_start()?;
-    println!();
-    println!("  {}  Sign in to Kiri Share with GitHub", p.accent(&p.bold("◆")));
-    println!("     Open {} and enter", p.bold(&code.verification_uri));
-    println!();
-    println!("         {}", p.accent(&p.bold(&code.user_code)));
-    println!();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&code.verification_uri).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    #[cfg(windows)]
-    let _ = std::process::Command::new("cmd").args(["/c", "start", "", &code.verification_uri]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    println!("     {}", p.dim("Waiting for you to approve…"));
-    let mut wait = code.interval;
-    loop {
-        std::thread::sleep(wait);
-        match login_poll(&code)? {
-            LoginPoll::Pending(next) => wait = next,
-            LoginPoll::Done(who) => {
-                println!("  {}  Signed in as {}.", p.accent("●"), p.bold(&who));
-                return Ok(());
-            }
-        }
-    }
+fn login_cli(_args: &[String]) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 fn names_cli() -> io::Result<()> {
@@ -2650,5 +2267,19 @@ mod tests {
         assert!(!leftover_tmp());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_and_cloud_connections_are_disabled() {
+        assert_eq!(post_report(&json!({}), false).unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(login_dev("dev").unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(login_start().unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(whoami().unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(names().unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(reserve("demo").unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(release("demo").unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(tunnels().unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(close_tunnel("demo").unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(run(&["3000".into()]).unwrap_err().to_string(), DISABLED_MSG);
     }
 }

@@ -1431,8 +1431,7 @@ pub fn on_message(msg: &str) {
             // Opening the window starts Kiri, unless it was stopped: that waits
             // for Start (except when quitting stopped it with stopOnQuit).
             send(if prefs()["stopOnQuit"] == true { Cmd::Start } else { Cmd::Launch });
-            // Anything newer than this build, and a staged update not yet in.
-            crate::update::check_now(false);
+            // Automatic background update checks are disabled in this fork.
             // For checking the page by hand in a debug build.
             if cfg!(debug_assertions) {
                 if let Ok(js) = std::env::var("KIRI_UI_EVAL") {
@@ -1569,12 +1568,8 @@ pub fn on_message(msg: &str) {
         "updatecancel" => crate::update::cancel_download(),
         "updaterestart" => crate::update::restart_now(),
         "restartengine" => crate::update::restart_engine_now(),
-        // What's new: the feed names the page, so only runkiri.com's.
-        "updatenotes" => {
-            if c.name.strip_prefix("https://runkiri.com/").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))) {
-                crate::app::open_url(&c.name);
-            }
-        }
+        // What's new: disabled in this fork (no outbound runkiri.com links).
+        "updatenotes" => {}
         "restartvm" => crate::wslconfig::restart(),
         "inspect" => detail::inspect(c.id),
         "logs" => detail::logs(c.id),

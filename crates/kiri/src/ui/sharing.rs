@@ -7,6 +7,8 @@
 //! `sharing` module: it needs only `super::{emit, notice}`,
 //! `crate::client` (the engine's API) and `crate::share`.
 
+#![allow(dead_code, unused_imports)]
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -54,40 +56,18 @@ fn session_id(token: &str) -> String {
 }
 
 fn account() -> Value {
-    match share::load() {
-        Ok(c) => json!({"type": "shareaccount", "signedIn": c.token.is_some(), "login": c.login, "server": c.server, "session": c.token.as_deref().map(session_id)}),
-        Err(e) => json!({"type": "shareaccount", "signedIn": false, "error": e.to_string()}),
-    }
+    json!({"type": "shareaccount", "signedIn": false, "disabled": true, "error": share::DISABLED_MSG})
 }
 
 /// Everything the Share view shows: the account and the open links.
 pub fn list() {
     emit(account().to_string());
-    let links: Vec<Value> = with_links(|m| {
-        let mut v: Vec<_> = m
-            .iter()
-            .map(|(id, l)| json!({"id": id, "source": l.source, "target": l.target, "name": l.name, "url": l.url, "state": l.state, "requests": l.requests, "in": l.bytes_in, "out": l.bytes_out}))
-            .collect();
-        v.sort_by_key(|x| x["id"].as_u64());
-        v
-    });
-    let [r, i, o] = &SERVED;
-    let served = json!({"requests": r.load(Ordering::Relaxed), "in": i.load(Ordering::Relaxed), "out": o.load(Ordering::Relaxed)});
-    emit(json!({"type": "shares", "shares": links, "served": served}).to_string());
+    emit(json!({"type": "shares", "shares": [], "served": {"requests": 0, "in": 0, "out": 0}, "disabled": true}).to_string());
 }
 
 /// The account's plan and what it has used this month, from the edge.
 pub fn usage() {
-    std::thread::spawn(|| {
-        let v = match share::whoami() {
-            Ok(w) => json!({
-                "type": "shareusage", "login": w["login"], "used": w["usage"]["used"], "cap": w["usage"]["cap"],
-                "tunnels": w["limits"]["tunnels"], "rate": w["limits"]["rate"], "warning": w["limits"]["warning"],
-            }),
-            Err(e) => json!({"type": "shareusage", "error": e.to_string()}),
-        };
-        emit(v.to_string());
-    });
+    emit(json!({"type": "shareusage", "error": share::DISABLED_MSG}).to_string());
 }
 
 fn event(id: u64, ev: share::Event) -> Value {
@@ -110,9 +90,10 @@ fn event(id: u64, ev: share::Event) -> Value {
 
 /// Opens a link to `target` (a port, `host:port` or a container name),
 /// optionally asking for `name` as the first label of its hostname.
-pub fn open(target: String, name: String) {
+pub fn open(target: String, _name: String) {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let source = target.trim().to_owned();
-    start(source.clone(), name, move || resolve(&source).map(|t| (t, None)));
+    emit(json!({"type": "share", "id": id, "source": source, "target": source, "state": "ended", "reason": share::DISABLED_MSG, "error": true}).to_string());
 }
 
 /// A port, `host:port` or a container name, the container looked up
@@ -145,19 +126,9 @@ fn browser(url: &str) {
 /// through a loopback port the engine forwards there. `source` is how the
 /// page names it ("service default/web :80"); `label` the hostname's
 /// suggested first label.
-pub fn open_k8s(source: String, ip: String, port: u16, label: String, name: String) {
-    let shown = source.clone();
-    start(source, name, move || {
-        let r = crate::client::request("POST", "/kiri/k8s/forward", Some(&json!({"ip": ip, "port": port})))?;
-        if r.status == 404 {
-            return Err(std::io::Error::other("this Kiri engine can't reach Kubernetes services yet; restart Kiri"));
-        }
-        if !r.ok() {
-            return Err(std::io::Error::other(r.error()));
-        }
-        let mac = r.json()["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(|| std::io::Error::other("the engine gave no port"))?;
-        Ok((share::Target { addr: format!("127.0.0.1:{mac}"), label, display: shown }, Some(mac)))
-    });
+pub fn open_k8s(source: String, _ip: String, _port: u16, _label: String, _name: String) {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    emit(json!({"type": "share", "id": id, "source": source, "target": source, "state": "ended", "reason": share::DISABLED_MSG, "error": true}).to_string());
 }
 
 /// Closes the engine's forward for a Kubernetes share.
@@ -237,42 +208,16 @@ fn start(source: String, name: String, resolve: impl FnOnce() -> std::io::Result
 }
 
 /// Closes a link; its last event is `ended`.
-pub fn close(id: u64) {
-    let handle = with_links(|m| m.get_mut(&id).and_then(|l| l.handle.take()));
-    if let Some(h) = handle {
-        std::thread::spawn(move || h.stop());
-    }
-}
+pub fn close(_id: u64) {}
 
 /// Kiri's Stop: every share this window opened closes, and so does every
 /// `kiri share` on this computer (the account's tunnels with this machine's
 /// id), so nothing stays public while Kiri is off.
-pub fn close_all() {
-    let handles: Vec<share::Handle> = with_links(|m| m.values_mut().filter_map(|l| l.handle.take()).collect());
-    std::thread::spawn(move || {
-        for h in handles {
-            h.stop();
-        }
-        let Ok(live) = share::tunnels() else { return };
-        let device = share::load().map(|c| c.device).unwrap_or_default();
-        let machine = share::machine_id(&device);
-        for t in live.items.iter().filter(|t| (!t.machine.is_empty() && t.machine == machine) || (!t.device.is_empty() && t.device == device)) {
-            if let Err(e) = share::close_tunnel(&t.name) {
-                emit(super::notice("error", &super::trf("Couldn't stop {name}: {error}", &[("name", &t.name), ("error", &e)])));
-            }
-        }
-        tunnels();
-        list();
-    });
-}
+pub fn close_all() {}
 
 /// Opens a link's public URL in the browser: only a URL the edge gave one of
 /// this app's tunnels, never one the page names.
-pub fn browse(id: u64) {
-    if let Some(url) = with_links(|m| m.get(&id).and_then(|l| l.url.clone())).filter(|u| u.starts_with("https://")) {
-        browser(&url);
-    }
-}
+pub fn browse(_id: u64) {}
 
 /// Polls of the account's tunnels: one at a time, and once more if asked
 /// for while one was on its way, so a change just made shows.
@@ -285,28 +230,14 @@ static LISTED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// `{"type":"sharetunnels", "items", "limit"}`. Each item says where it
 /// runs (see [`tagged`]); the page colours it by that.
 pub fn tunnels() {
-    AGAIN.store(true, Ordering::SeqCst);
-    if POLLING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(|| {
-        loop {
-            AGAIN.store(false, Ordering::SeqCst);
-            emit(tunnels_event(share::tunnels()).to_string());
-            POLLING.store(false, Ordering::SeqCst);
-            if !AGAIN.load(Ordering::SeqCst) || POLLING.swap(true, Ordering::SeqCst) {
-                break;
-            }
-        }
-    });
+    emit(json!({"type": "sharetunnels", "items": [], "error": share::DISABLED_MSG}).to_string());
 }
 
 /// What each `kiri share` on this computer has served (share.rs's traffic
 /// files): `{"type":"sharetraffic", "items": [{url, requests, in, out}]}`.
 /// Local and cheap, so the page asks every couple of seconds on Share.
 pub fn traffic() {
-    let items: Vec<Value> = share::traffic().into_iter().map(|(url, [r, i, o])| json!({"url": url, "requests": r, "in": i, "out": o})).collect();
-    emit(json!({"type": "sharetraffic", "items": items}).to_string());
+    emit(json!({"type": "sharetraffic", "items": []}).to_string());
 }
 
 fn tunnels_event(r: std::io::Result<share::LiveTunnels>) -> Value {
@@ -352,54 +283,18 @@ fn program(t: &share::LiveTunnel) -> String {
 }
 
 /// Opens the link of a tunnel the edge listed: never one the page names.
-pub fn browse_tunnel(name: &str) {
-    let url = LISTED.lock().unwrap().iter().find(|(n, _)| n == name).map(|(_, u)| u.clone());
-    if let Some(url) = url.filter(|u| u.starts_with("https://")) {
-        browser(&url);
-    }
-}
+pub fn browse_tunnel(_name: &str) {}
 
 /// Closes one of the account's tunnels that this window didn't open: a
 /// `kiri share` on this computer, or one on another computer.
 pub fn stop_tunnel(name: String) {
-    std::thread::spawn(move || {
-        if let Err(e) = share::close_tunnel(&name) {
-            emit(super::notice("error", &super::trf("Couldn't stop {name}: {error}", &[("name", &name), ("error", &e)])));
-        }
-        tunnels();
-    });
+    emit(super::notice("error", &super::trf("Couldn't stop {name}: {error}", &[("name", &name), ("error", &share::DISABLED_MSG)])));
 }
 
 /// GitHub's device flow: the page shows the code, the browser opens GitHub's
 /// page for it, and this polls until the person approves.
 pub fn sign_in() {
-    if SIGNING_IN.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(|| {
-        let result = (|| -> std::io::Result<String> {
-            let code = share::login_start()?;
-            emit(json!({"type": "sharelogin", "code": code.user_code, "uri": code.verification_uri}).to_string());
-            if code.verification_uri.starts_with("https://github.com/") {
-                browser(&code.verification_uri);
-            }
-            loop {
-                if !SIGNING_IN.load(Ordering::SeqCst) {
-                    return Err(std::io::Error::other("cancelled"));
-                }
-                match share::login_poll(&code)? {
-                    share::LoginPoll::Done(login) => return Ok(login),
-                    share::LoginPoll::Pending(wait) => std::thread::sleep(wait),
-                }
-            }
-        })();
-        SIGNING_IN.store(false, Ordering::SeqCst);
-        match result {
-            Ok(_) => emit(account().to_string()),
-            Err(e) if e.to_string() == "cancelled" => emit(account().to_string()),
-            Err(e) => emit(json!({"type": "sharelogin", "error": e.to_string()}).to_string()),
-        }
-    });
+    emit(json!({"type": "sharelogin", "error": share::DISABLED_MSG}).to_string());
 }
 
 pub fn cancel_sign_in() {
@@ -408,16 +303,7 @@ pub fn cancel_sign_in() {
 
 /// Signs out and closes every link, since they ran on this account.
 pub fn sign_out() {
-    let handles: Vec<_> = with_links(|m| m.values_mut().filter_map(|l| l.handle.take()).collect());
-    std::thread::spawn(move || {
-        for h in handles {
-            h.stop();
-        }
-        if let Err(e) = share::logout() {
-            emit(json!({"type": "sharelogin", "error": e.to_string()}).to_string());
-        }
-        emit(account().to_string());
-    });
+    emit(account().to_string());
 }
 
 #[cfg(test)]

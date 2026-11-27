@@ -310,8 +310,7 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     diag::info!("engine ready", version = env!("CARGO_PKG_VERSION"), ms = t0.elapsed().as_millis(), socket = format!("unix://{}", socket.display()));
     // Settings → Storage moved the data and started this daemon on it.
     storage::after_restart(&engine);
-    // Crash files from earlier runs, if the person said they may go.
-    diag::report::spawn_crash_sender(Duration::from_secs(30), Some(Duration::from_secs(6 * 3600)));
+    // Background crash uploads to Kiri Cloud are disabled in this fork.
     // Container files in Finder, at ~/Kiri. A Linux host has them on its
     // own disk already.
     #[cfg(target_os = "macos")]

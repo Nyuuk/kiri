@@ -5,6 +5,8 @@
 //! Desktop or sent to Kiri Cloud, and the logs folder in Explorer. A panic
 //! is a line in the window's log: there are no crash files on Windows.
 
+#![allow(dead_code)]
+
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -239,44 +241,10 @@ fn install_id() -> String {
     id
 }
 
-fn send_report(text: &str) -> io::Result<String> {
-    let mut text = text.to_owned();
-    let body = loop {
-        let v = json!({
-            "kind": "report",
-            "part": "ui",
-            "app_version": env!("CARGO_PKG_VERSION"),
-            "flavor": if crate::flavor::dev() { "kiri-dev" } else { "kiri" },
-            "os": windows_version(),
-            "arch": std::env::consts::ARCH,
-            "install_id": install_id(),
-            "created_at": time::rfc3339(SystemTime::now()),
-            "text": text,
-        });
-        let size = v.to_string().len();
-        if size <= MAX_BODY {
-            break v;
-        }
-        // The oldest lines go first.
-        const MARK: &str = "[… cut to fit 1 MB]\n";
-        let mut cut = (size - MAX_BODY + MARK.len() + 64).min(text.len());
-        while !text.is_char_boundary(cut) {
-            cut += 1;
-        }
-        text = format!("{MARK}{}", &text[cut..]);
-    };
-    // A report the person sends: signed in, so it can be answered.
-    let (status, v) = crate::share::post_report(&body, true)?;
-    let why = v["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default();
-    match status {
-        200 | 201 => v["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-            .map(str::to_owned)
-            .ok_or_else(|| io::Error::other("Kiri Cloud took the report but sent back no id")),
-        429 => Err(io::Error::other(format!("Kiri Cloud is taking no more reports for now (429){why}; try again later"))),
-        _ => Err(io::Error::other(format!("Kiri Cloud answered {status}{why}"))),
-    }
+const UPLOAD_DISABLED_MSG: &str = "Diagnostic and crash report uploads to Kiri Cloud are disabled in this fork (Nyuuk/kiri).";
+
+fn send_report(_text: &str) -> io::Result<String> {
+    Err(io::Error::other(UPLOAD_DISABLED_MSG))
 }
 
 /// The page's diagnostics commands; false if `cmd` isn't one.
@@ -300,20 +268,7 @@ pub fn handle(cmd: &str, name: String, id: String, value: &Value) -> bool {
             });
         }
         "diagsend" => {
-            let containers = value["containers"] == true;
-            std::thread::spawn(move || {
-                emit(match send_report(&report_text(containers)) {
-                    Ok(id) => {
-                        crate::serve::log(&format!("report sent id={id}"));
-                        json!({"type": "diagsend", "id": id})
-                    }
-                    Err(e) => {
-                        crate::serve::log(&format!("report not sent: {e}"));
-                        json!({"type": "diagsend", "error": e.to_string()})
-                    }
-                }
-                .to_string());
-            });
+            emit(json!({"type": "diagsend", "error": UPLOAD_DISABLED_MSG}).to_string());
         }
         "diagcrashes" => emit(json!({"type": "diagcrashes", "crashes": []}).to_string()),
         "diagsendcrash" => emit(json!({"type": "diagsendcrash", "name": name, "error": "Windows keeps no crash files: send a report instead"}).to_string()),

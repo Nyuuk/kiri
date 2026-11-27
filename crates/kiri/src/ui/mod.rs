@@ -42,6 +42,7 @@ mod termwire;
 mod brands;
 mod compose;
 mod composetech;
+#[allow(dead_code)]
 mod recheck;
 mod detail;
 mod hub;
@@ -2224,13 +2225,8 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             std::thread::spawn(update_restart);
             Ok(())
         }
-        // What's new: the feed names the page, so only runkiri.com's.
-        "updatenotes" => {
-            if msg.name.strip_prefix("https://runkiri.com/").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))) {
-                open(&msg.name);
-            }
-            Ok(())
-        }
+        // What's new: disabled in this fork (no outbound runkiri.com links).
+        "updatenotes" => Ok(()),
         "restartengine" => {
             std::thread::spawn(restart_engine_now);
             Ok(())
@@ -2984,12 +2980,7 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
                     emit(crash.to_string());
                 }
             });
-            diag::report::spawn_crash_sender(Duration::from_secs(5), None);
-            // A newer release, checked when the window opens and every 6
-            // hours after (recheck.rs), quietly; one already downloaded; an
-            // engine still on an older build.
-            std::thread::spawn(|| update_check(false));
-            recheck::start(|| feed_check(false));
+            // Background crash uploads and automatic update checks are disabled in this fork.
             // Another engine is here and nobody has chosen: ask once which
             // builder docker build uses (after the welcome, if that shows).
             std::thread::spawn(|| {

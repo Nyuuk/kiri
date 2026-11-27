@@ -16,6 +16,8 @@
 //! never happened). `kiri update` does it all at once; `--check` only
 //! reports.
 
+#![allow(dead_code, unused_imports)]
+
 use std::io::{self, Write};
 #[cfg(target_os = "macos")]
 use std::io::Read;
@@ -104,21 +106,18 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-pub fn latest() -> io::Result<Release> {
-    let url = std::env::var("KIRI_UPDATE_URL").unwrap_or_else(|_| FEED.to_owned());
-    latest_from(&url)
+pub const DISABLED_MSG: &str = "Auto-update is disabled in this fork (Nyuuk/kiri).";
+
+fn disabled_err() -> io::Error {
+    io::Error::other(DISABLED_MSG)
 }
 
-fn latest_from(url: &str) -> io::Result<Release> {
-    let release = (|| -> io::Result<Release> {
-        let body = agent().get(url).call().map_err(io::Error::other)?.body_mut().with_config().limit(64 << 10).read_to_vec().map_err(io::Error::other)?;
-        serde_json::from_slice(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{url}: {e}")))
-    })();
-    match &release {
-        Ok(r) => crate::diag::info!("update check", latest = r.version, current = env!("CARGO_PKG_VERSION")),
-        Err(e) => crate::diag::warn!("update check failed", error = e),
-    }
-    release
+pub fn latest() -> io::Result<Release> {
+    Err(disabled_err())
+}
+
+fn latest_from(_url: &str) -> io::Result<Release> {
+    Err(disabled_err())
 }
 
 /// The running Kiri.app.
@@ -140,69 +139,13 @@ fn stage_dir(app: &Path) -> io::Result<PathBuf> {
 /// `progress` gets the bytes so far and the total when the server says;
 /// setting `cancel` stops the download.
 #[cfg(target_os = "macos")]
-pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
-    let app = app()?;
-    if !newer(&release.version, env!("CARGO_PKG_VERSION")) {
-        return Err(io::Error::other(format!("Kiri {} is not newer than this {}", release.version, env!("CARGO_PKG_VERSION"))));
-    }
-    let dir = stage_dir(&app)?;
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    crate::diag::info!("update download started", version = release.version);
-    let result = fetch_and_check(release, &app, &dir, progress, cancel);
-    match &result {
-        Ok(()) => crate::diag::info!("update downloaded and checked", version = release.version),
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => crate::diag::info!("update download cancelled", version = release.version),
-        Err(e) => crate::diag::warn!("update download failed", version = release.version, error = e),
-    }
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    result
+pub fn download(_release: &Release, _progress: &mut dyn FnMut(u64, Option<u64>), _cancel: &AtomicBool) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 #[cfg(target_os = "macos")]
-fn fetch_and_check(release: &Release, app: &Path, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
-    // Download, hashing as it streams to disk.
-    let tgz = dir.join("Kiri.tar.gz");
-    let mut resp = agent().get(&release.url).call().map_err(io::Error::other)?;
-    let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    let mut body = resp.body_mut().with_config().limit(MAX_DOWNLOAD).reader();
-    let mut out = std::fs::File::create(&tgz)?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut got = 0u64;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        let n = body.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-        out.write_all(&buf[..n])?;
-        got += n as u64;
-        progress(got, total);
-    }
-    out.sync_all()?;
-    let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if !sum.eq_ignore_ascii_case(release.sha256.trim()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("download does not match its SHA-256 (got {sum})")));
-    }
-    let unpacked = dir.join("unpacked");
-    std::fs::create_dir_all(&unpacked)?;
-    // A sparse-aware tar: the VM's disk template inside is mostly holes.
-    if !Command::new("/usr/bin/tar").args(["-xzf"]).arg(&tgz).arg("-C").arg(&unpacked).status()?.success() {
-        return Err(io::Error::other("could not unpack the update"));
-    }
-    let _ = std::fs::remove_file(&tgz);
-    let new_app = unpacked.join("Kiri.app");
-    check(&new_app, app, &release.version)?;
-    std::fs::rename(&new_app, dir.join("Kiri.app"))?;
-    let _ = std::fs::remove_dir_all(&unpacked);
-    std::fs::write(dir.join("version"), &release.version)?;
-    Ok(())
+fn fetch_and_check(_release: &Release, _app: &Path, _dir: &Path, _progress: &mut dyn FnMut(u64, Option<u64>), _cancel: &AtomicBool) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 /// The staged update's version, when there is one newer than this build.
@@ -474,8 +417,8 @@ const USAGE: &str = "usage: kiri update [--check]";
 #[cfg(target_os = "linux")]
 const USAGE: &str = "usage: kiri update --check";
 
-pub fn run(args: &[String]) -> io::Result<()> {
-    run_with_lookup(args, crate::flavor::dev(), env!("CARGO_PKG_VERSION"), &mut io::stdout(), latest)
+pub fn run(_args: &[String]) -> io::Result<()> {
+    Err(disabled_err())
 }
 
 fn run_with_lookup(args: &[String], dev: bool, current: &str, out: &mut dyn Write, lookup: impl FnOnce() -> io::Result<Release>) -> io::Result<()> {
@@ -528,29 +471,9 @@ fn bundle_version(plist: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Read, Write};
-    use std::net::TcpListener;
+    use std::io;
 
-    use super::{Release, USAGE, bundle_version, has_cpu, latest_from, newer, run_with_lookup, runs_here};
-
-    fn run_with(args: &[String], url: &str, current: &str, out: &mut dyn Write) -> io::Result<()> {
-        run_with_lookup(args, false, current, out, || latest_from(url))
-    }
-
-    fn serve_feed(status: &'static str, body: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req = [0u8; 1024];
-                let _ = stream.read(&mut req);
-                let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-        format!("http://{addr}/latest.json")
-    }
+    use super::{DISABLED_MSG, Release, USAGE, bundle_version, has_cpu, latest, latest_from, newer, run, run_with_lookup, runs_here};
 
     #[test]
     fn help_skips_release_lookup() {
@@ -658,42 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn reports_up_to_date_when_feed_is_not_newer() {
-        let url = serve_feed("200 OK", r#"{"version":"0.0.1","url":"https://runkiri.com/download","sha256":""}"#);
-        let mut out = Vec::new();
-        run_with(&["--check".into()], &url, "0.2.0", &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "Kiri 0.2.0 is up to date\n");
-
-        let url = serve_feed("200 OK", r#"{"version":"0.0.0","url":"https://runkiri.com/download","sha256":""}"#);
-        let mut out = Vec::new();
-        run_with(&["--check".into()], &url, env!("CARGO_PKG_VERSION"), &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), format!("Kiri {} is up to date\n", env!("CARGO_PKG_VERSION")));
-    }
-
-    #[test]
-    fn reports_newer_version_from_feed() {
-        let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
-        let mut out = Vec::new();
-        run_with(&["--check".into()], &url, env!("CARGO_PKG_VERSION"), &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        assert!(text.starts_with(&format!("Kiri 99.0.0 is available (this is {})\n", env!("CARGO_PKG_VERSION"))), "got {text:?}");
-        if cfg!(target_os = "linux") {
-            assert!(text.contains("download the new .deb or .rpm from https://runkiri.com/releases/ and install it as before\n"), "got {text:?}");
-            let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
-            let mut bare_out = Vec::new();
-            run_with(&[], &url, env!("CARGO_PKG_VERSION"), &mut bare_out).unwrap();
-            assert_eq!(String::from_utf8(bare_out).unwrap(), text);
-        }
-    }
-
-    #[test]
-    fn rejects_malformed_json_and_http_500() {
-        let bad_json = serve_feed("200 OK", "{not json");
-        let err = latest_from(&bad_json).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-
-        let err_500 = serve_feed("500 Internal Server Error", r#"{"error":"boom"}"#);
-        assert!(latest_from(&err_500).is_err());
+    fn auto_update_is_disabled() {
+        assert_eq!(latest().unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(latest_from("https://download.runkiri.com/latest.json").unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(run(&["--check".into()]).unwrap_err().to_string(), DISABLED_MSG);
+        assert_eq!(run(&[]).unwrap_err().to_string(), DISABLED_MSG);
     }
 
     #[test]

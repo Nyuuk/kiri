@@ -24,6 +24,8 @@
 //! files that went become `<name>.sent.txt`; any other answer leaves them
 //! for the next try.
 
+#![allow(dead_code)]
+
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -647,33 +649,14 @@ pub fn body(kind: &str, part: Part, created: SystemTime, text: &str, install_id:
     }
 }
 
-/// Sends a report or crash; returns the id Kiri Cloud gave it.
-pub fn send(kind: &str, part: Part, created: SystemTime, text: &str) -> io::Result<String> {
-    let state = super::state_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let body = body(kind, part, created, text, &install_id(&state));
-    // Only a report the person sends carries their sign-in; a crash never does.
-    let (status, v) = crate::share::post_report(&body, kind == "report")?;
-    let why = v["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default();
-    match status {
-        200 | 201 => v["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-            .map(str::to_owned)
-            .ok_or_else(|| io::Error::other("Kiri Cloud took the report but sent back no id")),
-        429 => Err(io::Error::other(format!("Kiri Cloud is taking no more reports for now (429){why}; try again later"))),
-        _ => Err(io::Error::other(format!("Kiri Cloud answered {status}{why}"))),
-    }
+pub const UPLOAD_DISABLED_MSG: &str = "Diagnostic and crash report uploads to Kiri Cloud are disabled in this fork (Nyuuk/kiri).";
+
+/// Sends a report or crash; disabled in this fork.
+pub fn send(_kind: &str, _part: Part, _created: SystemTime, _text: &str) -> io::Result<String> {
+    Err(io::Error::other(UPLOAD_DISABLED_MSG))
 }
 
-/// Whether the person turned on sending crash reports (`"crashReports":
-/// true` in `ui.json`, which the window's Settings write). Off by default.
-#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "window")))]
-pub fn crash_reports_on() -> bool {
-    crate::ui::prefs()["crashReports"] == true
-}
-
-/// No window, no setting: a Linux host never sends crashes by itself.
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "window"))))]
+/// Crash report uploads are always disabled in this fork.
 pub fn crash_reports_on() -> bool {
     false
 }
@@ -700,29 +683,8 @@ fn pending(dir: &Path, since: u64) -> Vec<String> {
     names
 }
 
-/// Sends the crash files not sent yet, when the person opted in. Stops at
-/// the first failure: the rest wait for the next try.
-pub fn send_crashes() {
-    if !crash_reports_on() {
-        return;
-    }
-    let Some(dir) = super::crashes_dir() else { return };
-    // A sender that died mid-way leaves `.sending`: free it after a while.
-    for (path, t) in newest(&dir, |n| n.ends_with(".sending")) {
-        if t.elapsed().unwrap_or_default() > Duration::from_secs(600) {
-            let _ = std::fs::rename(&path, path.with_extension(""));
-        }
-    }
-    let redactor = Redactor::for_user();
-    for name in pending(&dir, crash_reports_since()) {
-        // Another process (the window and the engine both try) has it.
-        let Some(claimed) = claim(&dir, &name) else { continue };
-        if let Err(e) = send_claimed(&dir, &name, &claimed, &redactor) {
-            super::warn!("crash report not sent; it is tried again later", file = name, error = e);
-            break;
-        }
-    }
-}
+/// Sends the crash files not sent yet; disabled in this fork.
+pub fn send_crashes() {}
 
 /// Takes a crash file for sending (`<name>.sending`), unless another
 /// sender has it.
@@ -815,19 +777,9 @@ fn sent_id(text: &str) -> Option<&str> {
     text.lines().rev().find_map(|l| l.strip_prefix("Sent to Kiri Cloud as ")).map(str::trim).filter(|id| !id.is_empty())
 }
 
-/// Sends one crash file the person picked in the window, whether or not
-/// crash reports go by themselves. Returns its id.
-pub fn send_crash(name: &str) -> io::Result<String> {
-    let dir = super::crashes_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
-    if name.contains('/') || name.ends_with(".sending") || crash_name(name).is_none() {
-        return Err(io::Error::other("not a crash file"));
-    }
-    if name.ends_with(".sent.txt") {
-        let text = std::fs::read_to_string(dir.join(name))?;
-        return sent_id(&text).map(str::to_owned).ok_or_else(|| io::Error::other("it was sent, but its id isn't in the file"));
-    }
-    let claimed = claim(&dir, name).ok_or_else(|| io::Error::other("Kiri is sending it already"))?;
-    send_claimed(&dir, name, &claimed, &Redactor::for_user())
+/// Sends one crash file the person picked in the window; disabled in this fork.
+pub fn send_crash(_name: &str) -> io::Result<String> {
+    Err(io::Error::other(UPLOAD_DISABLED_MSG))
 }
 
 /// The window's Diagnostics: the newest `n` crash files with their
@@ -861,20 +813,8 @@ pub fn page_crashes(n: usize) -> Value {
     json!({"type": "diagcrashes", "crashes": crashes})
 }
 
-/// Sends waiting crash files in the background after `delay`, then every
-/// `every` if given (the engine runs for days).
-pub fn spawn_crash_sender(delay: Duration, every: Option<Duration>) {
-    let _ = std::thread::Builder::new().name("kiri-crash-send".into()).spawn(move || {
-        std::thread::sleep(delay);
-        loop {
-            send_crashes();
-            match every {
-                Some(d) => std::thread::sleep(d),
-                None => return,
-            }
-        }
-    });
-}
+/// Sends waiting crash files in the background; disabled in this fork.
+pub fn spawn_crash_sender(_delay: Duration, _every: Option<Duration>) {}
 
 /// The newest crash since the window last opened, for the page's
 /// `lastcrash` event; remembers this opening. Nothing the first time.
@@ -1139,5 +1079,12 @@ mod tests {
             resolve_out_path(Some(PathBuf::from("/tmp/kiri-report.txt")), Some(&wsl)).unwrap(),
             PathBuf::from("/tmp/kiri-report.txt")
         );
+    }
+
+    #[test]
+    fn cloud_diagnostic_uploads_are_disabled() {
+        assert!(!crash_reports_on());
+        assert_eq!(send("report", Part::Cli, UNIX_EPOCH, "hello").unwrap_err().to_string(), UPLOAD_DISABLED_MSG);
+        assert_eq!(send_crash("1792800000-daemon.txt").unwrap_err().to_string(), UPLOAD_DISABLED_MSG);
     }
 }
