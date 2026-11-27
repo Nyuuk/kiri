@@ -112,15 +112,33 @@ jobs:
           key: guest-arm64-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: guest-arm64-${{ runner.os }}-
 
+      - name: Cache arm64 guest kernel & data disk
+        uses: actions/cache@v4
+        with:
+          path: |
+            guest/out/Image
+            guest/out/data.img.tar.gz
+          key: guest-kernel-disk-arm64-${{ hashFiles('guest/kernel/**', 'xtask/src/main.rs') }}
+
       - name: Build arm64 guest kernel
-        run: cargo xtask kernel
+        run: |
+          if [ -f guest/out/Image ]; then
+            echo "Cache hit: skipping kernel build (guest/out/Image exists)"
+          else
+            cargo xtask kernel
+            sudo chown -R "$(id -u):$(id -g)" guest/out
+          fi
 
       - name: Build & compress sparse data disk
         run: |
-          cargo xtask disk
-          sudo chown -R "$(id -u):$(id -g)" guest/out
-          tar -cSf - -C guest/out data.img | gzip -1 > guest/out/data.img.tar.gz
-          rm -f guest/out/data.img
+          if [ -f guest/out/data.img.tar.gz ]; then
+            echo "Cache hit: skipping disk build (guest/out/data.img.tar.gz exists)"
+          else
+            cargo xtask disk
+            sudo chown -R "$(id -u):$(id -g)" guest/out
+            tar -cSf - -C guest/out data.img | gzip -1 > guest/out/data.img.tar.gz
+            rm -f guest/out/data.img
+          fi
 
       - name: Build arm64 guest initramfs
         run: cargo xtask guest

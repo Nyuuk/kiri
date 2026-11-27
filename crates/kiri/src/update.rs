@@ -34,14 +34,14 @@ use sha2::{Digest, Sha256};
 /// Each Mac reads its own feed, so a release for one never reaches the other
 /// (and check() refuses an app without code for this CPU anyway).
 #[cfg(all(not(target_os = "linux"), not(target_arch = "x86_64")))]
-const FEED: &str = "https://download.runkiri.com/latest-mac-arm64.json";
+const FEED: &str = "https://disabled.invalid";
 /// Intel Macs get the Intel app (`cargo xtask release --arch x86_64`).
 #[cfg(all(not(target_os = "linux"), target_arch = "x86_64"))]
-const FEED: &str = "https://download.runkiri.com/latest-mac-x86_64.json";
+const FEED: &str = "https://disabled.invalid";
 /// Linux reads only the version: its kiri is a .deb or .rpm installed from
 /// runkiri.com, so nothing is downloaded from the feed.
 #[cfg(target_os = "linux")]
-const FEED: &str = "https://download.runkiri.com/latest.json";
+const FEED: &str = "https://disabled.invalid";
 /// The biggest download accepted (the app is about 60 MB packed).
 #[cfg(target_os = "macos")]
 const MAX_DOWNLOAD: u64 = 2 << 30;

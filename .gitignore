@@ -22,6 +22,6 @@ result-*
 *.tar.gz
 
 # Local assistant notes (each machine keeps its own)
-CLAUDE.md
+# CLAUDE.md (tracked in Nyuuk/kiri)
 CLAUDE.local.md
 .claude/

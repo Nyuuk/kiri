@@ -43,9 +43,9 @@ use serde_json::json;
 use crate::engine::{emit, notice, trf};
 
 #[cfg(not(target_arch = "aarch64"))]
-const FEED: &str = "https://download.runkiri.com/latest-windows-x86_64.json";
+const FEED: &str = "https://disabled.invalid";
 #[cfg(target_arch = "aarch64")]
-const FEED: &str = "https://download.runkiri.com/latest-windows-arm64.json";
+const FEED: &str = "https://disabled.invalid";
 /// The biggest download accepted (the MSI is about 55 MB).
 const MAX_DOWNLOAD: u64 = 2 << 30;
 /// installer/windows/kiri.wxs's UpgradeCode: what makes an MSI a Kiri one.

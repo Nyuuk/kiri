@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use crate::client;
 
-const DEFAULT_SERVER: &str = "edge.runkiri.com:443";
+const DEFAULT_SERVER: &str = "disabled.invalid:443";
 pub const DISABLED_MSG: &str = "Kiri Share and outbound Kiri Cloud connections are disabled in this fork (Nyuuk/kiri).";
 
 fn disabled_err() -> io::Error {
